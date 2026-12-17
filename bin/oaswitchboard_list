@@ -1,0 +1,91 @@
+#!/usr/bin/perl -w
+
+use FindBin;
+use lib "$FindBin::Bin/../../../perl_lib";
+
+=head1 NAME
+
+oaswitchboard_list
+
+=head1 SYNOPSIS
+
+oaswitchboard_list <repoid> <sourceid>
+
+=head1 DESCRIPTION
+
+Lists every message OA Switchboard returns for a source, and whether a harvest
+run now would consider it, to explain why a harvest found more or fewer
+candidates than expected. Read-only: creates no candidates or transactions, and
+leaves the source's harvest dates alone.
+
+=cut
+
+use EPrints;
+
+use strict;
+use warnings;
+
+my( $repoid, $sourceid ) = @ARGV;
+die "Usage: $0 <repoid> <sourceid>\n" if !defined $sourceid;
+
+my $repo = EPrints->new->repository( $repoid );
+die "could not find repository with id: $repoid\n" if !defined $repo;
+
+my $source = $repo->dataset( "ephamss_source" )->dataobj( $sourceid );
+die "could not find source $sourceid\n" if !defined $source;
+
+my $harvester = $source->harvester_plugin;
+die "source $sourceid is not an OA Switchboard source\n"
+	if !defined $harvester || !$harvester->isa( "EPrints::Plugin::EPHAMSS::Harvester::OASwitchboard" );
+
+my( $from, $to ) = ( $harvester->from_date, $harvester->to_date );
+my $address = $repo->config( "ephamss", "institution", "ror_id" );
+die "\$c->{ephamss}->{institution}->{ror_id} is not set\n" if !EPrints::Utils::is_set( $address );
+
+print "Address:     $address\nNext window: $from to $to\n\n";
+
+my $token = EPrints::EPHAMSS::OASwitchboard::Utils::authorize( $repo, $source );
+die "could not authorize\n" if !defined $token;
+
+my $maxrows = $source->parameter( "maxrows" ) || 50;
+my( $startrow, $received, $total, %count, %seen ) = ( 1, 0, undef );
+
+while( 1 )
+{
+	# same request as fetch_messages_in_window, but without stopping at from_date
+	my $result = EPrints::EPHAMSS::OASwitchboard::Utils::fetch_messages_page( $repo, $source, $token,
+		startrow => $startrow, maxrows => $maxrows, filter => "p-messages",
+		orderby => "created", orderdir => "desc", address => $address );
+	die "could not fetch messages from row $startrow\n" if !defined $result;
+
+	$total = $result->{total};
+	my @messages = @{$result->{messages} || []};
+	my $new = 0;
+
+	foreach my $message (@messages)
+	{
+		next if defined $message->{id} && $seen{$message->{id}}++;
+		$new++;
+
+		my $created = substr( $message->{created} || "", 0, 10 );
+		my $type = ( $message->{header} || {} )->{type} || "?";
+
+		my $status = $type ne "p1" ? "not p1"
+			: $created lt $from ? "before window"
+			: $created gt $to ? "after window (churn delay)"
+			: EPrints::DataObj::EPHAMSS::Transaction->already_harvested( $repo, $source, $harvester->record_key( $message ) ) ? "already harvested"
+			: "would harvest";
+		$count{$status}++;
+
+		printf "%-10s  %-3s  %-27s  %s\n", $created, $type, $status, $message->{data}->{article}->{doi} || "(no DOI)";
+	}
+
+	$received += $new;
+	last if !$new; # no more, or the API is repeating itself
+	$startrow += @messages;
+}
+
+print "\nAPI reported total: ", ( defined $total ? $total : "(none given)" ), "; received: $received\n";
+print "  $_: $count{$_}\n" foreach sort keys %count;
+
+$repo->terminate;
