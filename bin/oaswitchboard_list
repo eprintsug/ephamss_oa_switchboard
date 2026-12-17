@@ -48,7 +48,7 @@ my $token = EPrints::EPHAMSS::OASwitchboard::Utils::authorize( $repo, $source );
 die "could not authorize\n" if !defined $token;
 
 my $maxrows = $source->parameter( "maxrows" ) || 50;
-my( $startrow, $received, $total, %count, %seen ) = ( 1, 0, undef );
+my( $startrow, $received, $total, %count, %seen, %doi_seen ) = ( 1, 0, undef );
 
 while( 1 )
 {
@@ -74,7 +74,13 @@ while( 1 )
 			: $created lt $from ? "before window"
 			: $created gt $to ? "after window (churn delay)"
 			: EPrints::DataObj::EPHAMSS::Transaction->already_harvested( $repo, $source, $harvester->record_key( $message ) ) ? "already harvested"
+			: defined $harvester->previous_for_doi( $message ) ? "duplicate DOI"
 			: "would harvest";
+
+		# messages are newest first, so an earlier line for this DOI is a later message
+		my $doi = EPrints::EPHAMSS::Utils::normalise_doi( $message->{data}->{article}->{doi} );
+		$status = "duplicate DOI"
+			if $status eq "would harvest" && EPrints::Utils::is_set( $doi ) && $doi_seen{$doi}++;
 		$count{$status}++;
 
 		printf "%-10s  %-3s  %-27s  %s\n", $created, $type, $status, $message->{data}->{article}->{doi} || "(no DOI)";
