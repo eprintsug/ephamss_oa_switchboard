@@ -52,6 +52,7 @@ our @ISA = ( 'EPrints::Plugin::EPHAMSS::Harvester' );
 
 use EPrints::EPHAMSS::OASwitchboard::Utils;
 use Digest::MD5;
+use JSON;
 use Encode;
 
 use strict;
@@ -204,6 +205,14 @@ sub record_key
 	return $self->SUPER::record_key( $message );
 }
 
+=item $date = $harvester->record_date( $message )
+
+When the message was created.
+
+=cut
+
+sub record_date { return $_[1]->{created} }
+
 =item $text = $harvester->source_data_from_record( $message )
 
 Keeps the whole message (header + data) as received, not just the C<data>
@@ -216,7 +225,8 @@ sub source_data_from_record
 {
 	my( $self, $message ) = @_;
 
-	return JSON::encode_json( $message );
+	# characters, not bytes: the database layer does its own UTF-8 encoding
+	return JSON->new->encode( $message );
 }
 
 =item $type = eprint_type_from_article_type( $article_type )
